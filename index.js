@@ -34,23 +34,25 @@ const authenticate = (req, res, next) => {
 // Helper: GitHub API URL
 const getGithubUrl = () => `https://api.github.com/repos/${GH_USERNAME}/${GH_REPO}/contents/${GH_FILE_PATH}`;
 
-// Helper: Axios config for GitHub
-const getGithubConfig = () => ({
+// Helper: Axios config for GitHub (Raw)
+const getGithubRawConfig = () => ({
     headers: {
         Authorization: `Bearer ${GH_TOKEN}`,
-        Accept: 'application/vnd.github.v3+json',
+        Accept: 'application/vnd.github.v3.raw',
     }
 });
 
 // GET: Read data from GitHub
 app.get('/api/vocab', authenticate, async (req, res) => {
     try {
-        const response = await axios.get(getGithubUrl(), getGithubConfig());
-        // GitHub contents API returns base64 encoded content
-        const content = Buffer.from(response.data.content, 'base64').toString('utf8');
-        const jsonData = JSON.parse(content);
+        const response = await axios.get(getGithubUrl(), getGithubRawConfig());
+        const jsonData = response.data;
+        let sha = response.headers.etag;
+        if (sha) {
+            sha = sha.replace(/W\//g, '').replace(/"/g, ''); // Extract SHA from ETag
+        }
         
-        res.json({ success: true, data: jsonData, sha: response.data.sha });
+        res.json({ success: true, data: jsonData, sha: sha });
     } catch (error) {
         if (error.response && error.response.status === 404) {
             // File doesn't exist yet, return empty database structure
@@ -73,8 +75,11 @@ app.post('/api/vocab', authenticate, async (req, res) => {
         // 1. Get current SHA (required by GitHub API to update a file)
         let currentSha = null;
         try {
-            const checkResponse = await axios.get(getGithubUrl(), getGithubConfig());
-            currentSha = checkResponse.data.sha;
+            const checkResponse = await axios.head(getGithubUrl(), getGithubRawConfig());
+            let sha = checkResponse.headers.etag;
+            if (sha) {
+                currentSha = sha.replace(/W\//g, '').replace(/"/g, '');
+            }
         } catch (error) {
             if (error.response && error.response.status !== 404) {
                 throw error;
@@ -90,11 +95,19 @@ app.post('/api/vocab', authenticate, async (req, res) => {
             content: contentBase64,
         };
         
+        // We still need the standard config for PUT since we're writing
+        const putConfig = {
+            headers: {
+                Authorization: `Bearer ${GH_TOKEN}`,
+                Accept: 'application/vnd.github.v3+json',
+            }
+        };
+
         if (currentSha) {
             payload.sha = currentSha;
         }
 
-        const updateResponse = await axios.put(getGithubUrl(), payload, getGithubConfig());
+        const updateResponse = await axios.put(getGithubUrl(), payload, putConfig);
 
         res.json({ 
             success: true, 
